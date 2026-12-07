@@ -10,6 +10,10 @@ It is a Retell version of my [Vapi receptionist](https://github.com/ParishSynthM
 
 *A real Retell web call, 5 November 2026, taken from Retell's own call record. Claude Sonnet 5.5 ran on Retell's voice pipeline and the functions ran on this server. The caller was a scripted synthetic voice (see [Tested live](#tested-live-on-5-november-2026)).*
 
+## Watch it work
+
+[Watch the demo (MP4, opens in GitHub's player)](docs/media/retell-ai-receptionist-demo.mp4): the receptionist answers a clinic's call, books the appointment and hands an urgent caller to the team. Voices re-created from the real transcript of the 5 November 2026 calls with a free voice; Harbour Dental Clinic is a fictional demo.
+
 ## How it works
 
 ```mermaid
