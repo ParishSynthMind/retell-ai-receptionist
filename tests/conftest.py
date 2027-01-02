@@ -38,3 +38,10 @@ def receptionist(tmp_path, calendar, notifier):
     sched = Scheduler(calendar, TZ, DEFAULT_HOURS, 30, 60)
     sched.now = lambda: FIXED_NOW
     return Receptionist(sched, calendar, notifier, CallLog(tmp_path / "calls.sqlite3"), "Test Clinic")
+
+
+def book(receptionist, args, call):
+    """What the agent does on a real call: the read-back first, then the same details with confirmed true."""
+    args = {"email": "sam@example.com", **args}
+    receptionist.run("book_appointment", args, call)
+    return receptionist.run("book_appointment", {**args, "confirmed": True}, call)

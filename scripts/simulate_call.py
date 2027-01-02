@@ -3,7 +3,7 @@
   RETELL_API_KEY=local-test-key uvicorn receptionist.main:app --port 8000      (in one terminal)
   RETELL_API_KEY=local-test-key python scripts/simulate_call.py                 (in another)
 
-Sends, in order: call_started, check_availability, book_appointment, handover, send_summary,
+Sends, in order: call_started, check_availability, book_appointment (read-back, then confirmed), handover, send_summary,
 call_ended (twice, as Retell does when a reply is slow), call_analyzed, then a forged request that
 must be refused. Request shapes follow Retell's docs: {"name", "call", "args"} for functions and
 {"event", "call"} for webhooks, each signed in X-Retell-Signature.
@@ -44,13 +44,15 @@ def main() -> int:
     while day.weekday() >= 5:  # a weekday, so the clinic is open all day
         day += timedelta(days=1)
     now_ms = int(time.time() * 1000)
+    sam = {"name": "Sam Taylor", "phone": "+447700900123", "email": "sam.taylor@example.com",
+           "reason": "New patient check-up"}
     steps = [
         ("webhook", {"event": "call_started", "call": {**CALL, "start_timestamp": now_ms}}),
         ("tool", ("check_availability", {"date": day.isoformat()})),
-        ("tool", ("book_appointment", {"name": "Sam Taylor", "phone": "+447700900123", "reason": "New patient check-up",
-                                       "date": day.isoformat(), "time": "10:30"})),
-        ("tool", ("book_appointment", {"name": "Alex Moore", "phone": "+447700900456", "reason": "Hygienist clean",
-                                       "date": day.isoformat(), "time": "10:30"})),
+        ("tool", ("book_appointment", {**sam, "date": day.isoformat(), "time": "10:30"})),  # the read-back
+        ("tool", ("book_appointment", {**sam, "date": day.isoformat(), "time": "10:30", "confirmed": True})),
+        ("tool", ("book_appointment", {"name": "Alex Moore", "phone": "+447700900456", "email": "alex.moore@example.com",
+                                       "reason": "Hygienist clean", "date": day.isoformat(), "time": "10:30"})),
         ("tool", ("handover", {"caller_name": "Sam Taylor", "callback_number": "+447700900123",
                                "reason": "Asked about payment plans", "urgent": False})),
         ("tool", ("send_summary", {"caller_name": "Sam Taylor", "phone": "+447700900123",

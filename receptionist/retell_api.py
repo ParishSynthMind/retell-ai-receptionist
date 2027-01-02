@@ -11,6 +11,8 @@ from typing import Any, Callable, Dict, Optional
 
 import httpx
 
+from .outbound import check_request
+
 BASE = "https://api.retellai.com"
 
 
@@ -31,6 +33,7 @@ class RetellAPI:
         self.sleep = sleep
 
     def _call(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Any:
+        check_request(method, path)  # inbound only: dialling out needs ALLOW_OUTBOUND_CALLS=1
         delay = 1.0
         for attempt in range(self.retries_429 + 1):
             r = self._client.request(method, path, json=body, headers=self._headers)

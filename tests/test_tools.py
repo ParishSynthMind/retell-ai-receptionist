@@ -1,3 +1,5 @@
+from .conftest import book
+
 CALL = {"id": "call-1", "type": "webCall", "customer": {"number": "+44 7700 900123"}}
 
 
@@ -25,34 +27,33 @@ def test_check_availability_closed_day_suggests_next(receptionist):
 
 
 def test_book_appointment_writes_calendar_and_log(receptionist, calendar):
-    out = receptionist.run("book_appointment", {"name": "Sam Lee", "phone": "07700 900123",
-                                                "reason": "New patient check-up", "date": "2025-11-04",
-                                                "time": "10:30"}, CALL)
+    out = book(receptionist, {"name": "Sam Lee", "phone": "07700 900123", "reason": "New patient check-up",
+                              "date": "2025-11-04", "time": "10:30"}, CALL)
     assert out.startswith("Booked. Sam Lee, New patient check-up, Tuesday 4 November at 10:30am")
     appts = calendar.appointments()
     assert len(appts) == 1 and appts[0]["name"] == "Sam Lee" and appts[0]["call_id"] == "call-1"
     call = receptionist.log.calls()[0]
     assert call["outcome"].startswith("Booked Tuesday 4 November at 10:30am")
-    assert [e["tool"] for e in call["tool_events"]] == ["book_appointment"]
+    assert [e["tool"] for e in call["tool_events"]] == ["book_appointment", "book_appointment"]
 
 
 def test_double_booking_is_refused(receptionist, calendar):
     args = {"name": "A", "phone": "1", "reason": "x", "date": "2025-11-04", "time": "11:00"}
-    receptionist.run("book_appointment", args, CALL)
-    out = receptionist.run("book_appointment", dict(args, name="B"), CALL)
+    book(receptionist, args, CALL)
+    out = book(receptionist, dict(args, name="B"), CALL)
     assert "not available" in out and len(calendar.appointments()) == 1
 
 
 def test_booking_outside_hours_or_missing_fields(receptionist, calendar):
-    assert "not available" in receptionist.run("book_appointment", {"name": "A", "phone": "1", "reason": "x",
-                                                                     "date": "2025-11-04", "time": "19:00"}, CALL)
+    assert "not available" in book(receptionist, {"name": "A", "phone": "1", "reason": "x",
+                                                  "date": "2025-11-04", "time": "19:00"}, CALL)
     assert "name" in receptionist.run("book_appointment", {"phone": "1", "date": "2025-11-04", "time": "10:00"}, CALL)
     assert "date and a time" in receptionist.run("book_appointment", {"name": "A", "phone": "1"}, CALL)
     assert calendar.appointments() == []
 
 
 def test_booking_falls_back_to_caller_id(receptionist, calendar):
-    receptionist.run("book_appointment", {"name": "A", "reason": "x", "date": "2025-11-04", "time": "09:00"}, CALL)
+    book(receptionist, {"name": "A", "reason": "x", "date": "2025-11-04", "time": "09:00"}, CALL)
     assert calendar.appointments()[0]["phone"] == "+44 7700 900123"
 
 

@@ -35,6 +35,13 @@ def fn(client, name, args, **kw):
     return signed(client, f"/retell/tool/{name}", {"name": name, "call": CALL, "args": args}, **kw)
 
 
+def book_via(client, args):
+    """The read-back first, then the same details with confirmed true (what the agent does on a call)."""
+    args = {"email": "sam@example.com", **args}
+    fn(client, "book_appointment", args)
+    return fn(client, "book_appointment", {**args, "confirmed": True})
+
+
 def admin(client, path):
     return client.get(path, headers={"Authorization": f"Bearer {ADMIN}"})
 
@@ -65,7 +72,7 @@ def test_check_availability_round_trip(client):
 
 def test_every_function_over_http(client, notifier):
     book = {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04", "time": "14:00"}
-    assert fn(client, "book_appointment", book).json()["result"].startswith("Booked.")
+    assert book_via(client, book).json()["result"].startswith("Booked.")
     assert fn(client, "send_summary", {"summary": "s"}).json()["result"] == "Summary sent to the team."
     assert "alerted" in fn(client, "handover", {"reason": "wants a person", "urgent": True}).json()["result"]
     assert [s for s, _ in notifier.sent][1].startswith("URGENT Handover")
@@ -73,8 +80,8 @@ def test_every_function_over_http(client, notifier):
 
 def test_double_booking_is_refused_in_plain_words(client):
     book = {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04", "time": "14:00"}
-    fn(client, "book_appointment", book)
-    assert "is not available" in fn(client, "book_appointment", {**book, "name": "Alex"}).json()["result"]
+    book_via(client, book)
+    assert "is not available" in book_via(client, {**book, "name": "Alex"}).json()["result"]
 
 
 def test_args_only_payload_is_accepted(client):
@@ -114,8 +121,7 @@ def webhook(client, event, **call_fields):
 
 
 def test_call_lifecycle_is_logged_and_the_summary_written(client):
-    fn(client, "book_appointment", {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04",
-                                    "time": "15:00"})
+    book_via(client, {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04", "time": "15:00"})
     assert webhook(client, "call_started").status_code == 204
     r = webhook(client, "call_ended", call_status="ended", end_timestamp=1762333354000, duration_ms=154000,
                 disconnection_reason="agent_hangup", transcript="Agent: Hello\nUser: Hi",
@@ -176,8 +182,7 @@ def test_events_without_a_call_id_and_unknown_events_are_acknowledged(client):
 
 
 def test_admin_views_need_the_token(client):
-    fn(client, "book_appointment", {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04",
-                                    "time": "16:00"})
+    book_via(client, {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04", "time": "16:00"})
     r = admin(client, "/calendar.ics")
     assert r.status_code == 200 and "SUMMARY:Sam: Clean" in r.text
     assert client.get("/calendar.ics").status_code == 401
@@ -190,8 +195,7 @@ def test_admin_views_are_closed_when_no_token_is_set(tmp_path, receptionist):
 
 
 def test_a_call_that_books_and_asks_for_a_person_keeps_both_outcomes(client):
-    fn(client, "book_appointment", {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04",
-                                    "time": "11:00"})
+    book_via(client, {"name": "Sam", "phone": "1", "reason": "Clean", "date": "2025-11-04", "time": "11:00"})
     fn(client, "handover", {"reason": "payment plans"})
     outcome = admin(client, "/calls").json()[0]["outcome"]
     assert outcome.startswith("Booked Tuesday 4 November at 11am") and outcome.endswith("Handed over: payment plans")

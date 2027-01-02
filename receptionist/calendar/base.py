@@ -16,6 +16,7 @@ class Booking:
     reason: str
     call_id: Optional[str] = None
     event_id: Optional[str] = None
+    email: Optional[str] = None
 
 
 class CalendarAdapter(Protocol):

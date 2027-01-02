@@ -35,7 +35,8 @@ class GoogleCalendar:
     def create_event(self, booking: Booking) -> str:
         body = {
             "summary": f"{booking.name}: {booking.reason}",
-            "description": f"Phone: {booking.phone}\nBooked by the voice receptionist",
+            "description": f"Phone: {booking.phone}\n" + (f"Email: {booking.email}\n" if booking.email else "")
+                           + "Booked by the voice receptionist",
             "start": {"dateTime": booking.start.isoformat(), "timeZone": self.timezone},
             "end": {"dateTime": booking.end.isoformat(), "timeZone": self.timezone},
         }

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from .calendar.base import CalendarAdapter
@@ -12,7 +12,9 @@ WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 
 
 def resolve_day(text: Optional[str], today: date) -> Optional[date]:
-    """Accepts YYYY-MM-DD, 'today', 'tomorrow' or a weekday name (next occurrence, today counts)."""
+    """Accepts YYYY-MM-DD, 'today', 'tomorrow' or a weekday name. Weeks run Monday to Sunday:
+    'friday' is the next one (today counts), 'this friday' is the one in this week (or the next one
+    if it has passed), 'next friday' is the one in the following week. `today` is the BUSINESS's date."""
     if not text:
         return None
     t = text.strip().lower()
@@ -25,10 +27,12 @@ def resolve_day(text: Optional[str], today: date) -> Optional[date]:
         return today + timedelta(days=1)
     for i, name in enumerate(WEEKDAYS):
         if name in t:
-            ahead = (i - today.weekday()) % 7
-            if "next" in t and ahead == 0:
-                ahead = 7
-            return today + timedelta(days=ahead)
+            this_week = today - timedelta(days=today.weekday()) + timedelta(days=i)
+            if re.search(r"\bnext\b", t):
+                return this_week + timedelta(days=7)
+            if re.search(r"\bthis\b", t) and this_week >= today:
+                return this_week
+            return today + timedelta(days=(i - today.weekday()) % 7)
     return None
 
 
@@ -57,15 +61,17 @@ def spoken(dt: datetime) -> str:
 
 class Scheduler:
     def __init__(self, calendar: CalendarAdapter, tz: str, hours: Dict[int, List[Tuple[str, str]]],
-                 slot_minutes: int = 30, min_notice_minutes: int = 60):
+                 slot_minutes: int = 30, min_notice_minutes: int = 60,
+                 clock: Optional[Callable[[], datetime]] = None):
         self.calendar = calendar
+        self.clock = clock  # returns the current instant; tests inject a fixed one
         self.tz = ZoneInfo(tz)
         self.hours = hours
         self.slot = timedelta(minutes=slot_minutes)
         self.notice = timedelta(minutes=min_notice_minutes)
 
     def now(self) -> datetime:
-        return datetime.now(self.tz)
+        return (self.clock() if self.clock else datetime.now(self.tz)).astimezone(self.tz)
 
     def _opening_slots(self, day: date) -> List[datetime]:
         out = []

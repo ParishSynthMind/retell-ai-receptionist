@@ -9,6 +9,7 @@ from .calendar.base import Booking, CalendarAdapter
 from .calllog import CallLog
 from .disclosure import DEFAULT_HANDOVER
 from .notify import Notifier
+from .readback import load_zone, read_back, valid_email, zone_label
 from .scheduling import Scheduler, parse_time, resolve_day, spoken
 
 
@@ -22,6 +23,10 @@ class ToolError(Exception):
     """A problem the caller should hear about in plain words (bad date, slot taken), not a crash."""
 
 
+class CalendarError(Exception):
+    """The calendar could not be read or written (disconnected, rejected, or it returned no event id)."""
+
+
 class Receptionist:
     def __init__(self, scheduler: Scheduler, calendar: CalendarAdapter, notifier: Notifier, log: CallLog,
                  business_name: str, handover_notice: str = DEFAULT_HANDOVER):
@@ -31,6 +36,7 @@ class Receptionist:
         self.log = log
         self.business_name = business_name
         self.handover_notice = handover_notice
+        self._read_back: Dict[Optional[str], tuple] = {}  # call id -> the details last read back to the caller
         self.handlers: Dict[str, Callable[..., str]] = {
             "check_availability": self.check_availability,
             "book_appointment": self.book_appointment,
@@ -56,8 +62,9 @@ class Receptionist:
             except ToolError as e:
                 result = str(e)
             except Exception as e:  # never leave the caller in silence; log and say something useful
-                result = ("Sorry, I couldn't reach the booking system just now. "
-                          "Offer to take a message and have the team call back.")
+                result = ("Sorry, I couldn't reach the booking system just now. Nothing has been booked. "
+                          "Tell the caller that plainly, take their name and phone number, and call handover "
+                          "so the team calls them back.")
                 self.log.tool_event(call_id, name, args, f"ERROR {type(e).__name__}: {e}")
                 return result
         self.log.tool_event(call_id, name, args, result)
@@ -97,9 +104,13 @@ class Receptionist:
 
     # book_appointment ----------------------------------------------------------------------------
     def book_appointment(self, args: Dict[str, Any], call: Dict[str, Any]) -> str:
+        """Two steps. Without `confirmed` (or if anything differs from what was last read back) nothing is
+        saved and the read-back script comes back; with `confirmed` the calendar is written, and the booking
+        only counts once the calendar returns an event id."""
         now = self.scheduler.now()
         name = _clean(args.get("name"), 80)
         phone = _clean(args.get("phone") or (call.get("customer") or {}).get("number"), 40)
+        email = _clean(args.get("email"), 120)
         reason = _clean(args.get("reason") or "Appointment", 120)
         day = resolve_day(args.get("date"), now.date())
         at = parse_time(str(args.get("time") or ""))
@@ -109,15 +120,57 @@ class Receptionist:
             raise ToolError("I need a contact phone number before booking.")
         if day is None or at is None:
             raise ToolError("I need a date and a time for the booking, as YYYY-MM-DD and HH:MM.")
+        if not valid_email(email):
+            raise ToolError("I need a valid email address before booking. Ask the caller for it and spell it back.")
+        caller_tz = None
+        if _clean(args.get("caller_timezone"), 60):
+            try:
+                caller_tz = load_zone(_clean(args["caller_timezone"], 60))
+            except ValueError:
+                raise ToolError("I don't know that time zone. Ask the caller where they are, and give it as "
+                                "a name like Asia/Dubai or Europe/London.") from None
         start = datetime.combine(day, at, self.scheduler.tz)
-        if not self.scheduler.is_free(start, now):
+        try:
+            free = self.scheduler.is_free(start, now)
+        except Exception as e:
+            return self._booking_failed(call, name, phone, email, reason, start, e)
+        if not free:
             raise ToolError(f"{spoken(start)} is not available. Check availability again and offer another time.")
+        details = (name, phone, email, reason, start, caller_tz and caller_tz.key)
+        if not (args.get("confirmed") is True and self._read_back.get(call.get("id")) == details):
+            self._read_back[call.get("id")] = details
+            return read_back(name, phone, email, start, caller_tz)
         booking = Booking(start=start, end=start + self.scheduler.slot, name=name, phone=phone, reason=reason,
-                          call_id=call.get("id"))
-        booking.event_id = self.calendar.create_event(booking)
-        self._add_outcome(call.get("id"), f"Booked {spoken(start)} for {name} ({reason})")
-        return (f"Booked. {name}, {reason}, {spoken(start)}. Reference {booking.event_id[:6].upper()}. "
+                          call_id=call.get("id"), email=email)
+        try:
+            booking.event_id = self.calendar.create_event(booking)
+            if not isinstance(booking.event_id, str) or not booking.event_id.strip():
+                raise CalendarError("the calendar returned no event id")
+        except Exception as e:
+            return self._booking_failed(call, name, phone, email, reason, start, e)
+        self._read_back.pop(call.get("id"), None)
+        self._add_outcome(call.get("id"), f"Booked {spoken(start)} for {name} ({reason}), "
+                                          f"calendar event id {booking.event_id}")
+        return (f"Booked. {name}, {reason}, {spoken(start)} {zone_label(start)}. "
+                f"Reference {booking.event_id[:6].upper()}. (Calendar event id {booking.event_id}; do not read it out.) "
                 f"Confirm this back to the caller.")
+
+    def _booking_failed(self, call: Dict[str, Any], name: str, phone: str, email: str, reason: str,
+                        start: datetime, error: Exception) -> str:
+        """The calendar is down or disconnected: say so, keep the caller's details, never say 'booked'."""
+        what = f"{type(error).__name__}: {error}"
+        body = (f"A caller tried to book {spoken(start)} but the calendar could not be written, so NOTHING was "
+                f"booked.\n\nCaller: {name}\nCall back on: {phone}\nEmail: {email}\nReason: {reason}\n"
+                f"Call id: {call.get('id') or 'n/a'}\nError: {what}\n")
+        try:
+            self.notifier.send(f"URGENT Booking NOT saved: call back {name}", body)
+        except Exception:  # the outcome below is still logged; the caller still hears the truth
+            pass
+        self._add_outcome(call.get("id"), f"BOOKING NOT SAVED ({what}); call back {name} on {phone}")
+        return (f"I could not save this booking: the calendar is not working right now, so NOTHING has been booked. "
+                f"Tell the caller that plainly and never say booked or confirmed. Confirm their name ({name}) and "
+                f"call-back number ({phone}) and tell them the team will call them to arrange {spoken(start)} "
+                f"or another time.")
 
     # send_summary --------------------------------------------------------------------------------
     def send_summary(self, args: Dict[str, Any], call: Dict[str, Any]) -> str:

@@ -29,7 +29,7 @@ flowchart LR
 1. **Retell runs the call.** `scripts/create_agent.py` creates a Retell LLM (prompt with the knowledge base, Claude via `model_config`, four custom functions and Retell's `end_call`) and an agent that uses it, with this server as its webhook.
 2. **Mid-call, Retell calls the functions.** Each one is its own URL, `POST /retell/tool/<name>`, with Retell's body `{"name", "call", "args"}`:
    - `check_availability`: real free slots from the calendar, morning and afternoon, and today's date so the model never guesses it.
-   - `book_appointment`: books only a slot that is still free, refuses a double booking in plain words, returns a short reference.
+   - `book_appointment`: first returns a read-back (full date, time with time zone, email spelled out) and saves nothing; after the caller's yes it books only a slot that is still free, refuses a double booking in plain words, and returns a short reference once the calendar has returned an event id.
    - `handover`: emails the team to call the person back (marked URGENT if they are in pain) and tells the caller when to expect it.
    - `send_summary`: emails the team a two-line summary and any follow-up.
    The answer is a short sentence the agent can speak.
@@ -81,7 +81,7 @@ RETELL_API_KEY=local-test-key uvicorn receptionist.main:app --port 8000
 RETELL_API_KEY=local-test-key python scripts/simulate_call.py
 ```
 
-`simulate_call.py` plays one call against the server the way Retell would, with real signatures. Its output from 5 November 2026 is in [`examples/local-run/`](examples/local-run/).
+`simulate_call.py` plays one call against the server the way Retell would, with real signatures. Its output from 5 November 2026 is in [`examples/local-run/`](examples/local-run/) (recorded before the read-back step was added; the script now sends the read-back first, then the confirmed booking).
 
 ### Google Calendar
 
@@ -91,10 +91,30 @@ RETELL_API_KEY=local-test-key python scripts/simulate_call.py
 
 Every call opens with the receptionist saying it is an AI: "Hi, this is Cimo, an AI assistant for Harbour Dental Clinic. How can I help today?" (Retell's `begin_message`, set by `create_agent.py`, so web test calls get it too). On a handover the caller hears "I'm an AI assistant, so I'm handing you over to a person on the team." The text is set with `AI_DISCLOSURE` (and `AGENT_NAME`); blanking it falls back to the default. It can only be removed when `AI_DISCLOSURE_REMOVED_BY_WRITTEN_REQUEST` holds a reference to the client's recorded written request. This is covered by offline tests only; the live calls and `examples/` below were recorded before it was added, so they still show the old greeting.
 
+## Trap tests
+
+Live booking demos tend to fail in the same few ways, so these are tested on purpose: the wrong email captured, a "this Friday" that meant another day, a time with no time zone (Dubai versus UK), a calendar that is disconnected while the agent still says "booked", and a caller asking "are you a robot?".
+
+- **Read-back before saving.** `book_appointment` does nothing on the first call except return a read-back: the full date, the time with its time zone (the business's, and the caller's when it differs), and the email spelled letter by letter. The booking is written only when the same details come back with `confirmed` true. A yes after a correction is not enough; it is read back again.
+- **Relative dates.** "this Friday", "next Friday" and "tomorrow" are resolved on the server against the business's own date and read back as a full date with the year.
+- **Calendar failure.** If the calendar cannot be read or written, or the write returns no event id, the result says nothing was booked, the caller's name and number are kept, and the team gets a "Booking NOT saved" email.
+- **Event id.** "Booked." is only ever said after the calendar returns an event id, and the id is in the call log.
+- **Always an AI.** The prompt requires a plain "I'm an AI assistant" every time it is asked, repeat asks included.
+- **Inbound only.** Nothing dials out; the Retell client refuses `create-phone-call` and `create-batch-call` unless `ALLOW_OUTBOUND_CALLS=1`.
+
+The cases are in [docs/TRAP-TESTS.md](docs/TRAP-TESTS.md) and the tests in `tests/test_trap_booking.py`.
+
+```bash
+pytest tests/test_trap_booking.py -v
+python scripts/prove_traps.py      # breaks each guard on purpose in a copy and checks a test fails
+```
+
+**Status:** offline, against the simulated call path (the signed webhook and functions, no phone line, no paid API). Not re-run on a live phone line, and the live calls below were made before the read-back step was added, so their transcripts show the older flow. The "AI every time" rule is tested as prompt and configuration, not as what the model says on a call.
+
 ## Tests
 
 ```bash
-pytest          # 77 tests, Retell, Google Calendar and email mocked, no keys needed
+pytest          # 112 tests, Retell, Google Calendar and email mocked, no keys needed
 ruff check .
 ```
 
@@ -103,6 +123,7 @@ ruff check .
 - **The LLM and agent bodies** checked against the rules in Retell's API reference (required fields, tool name pattern, timeout and retry ranges, `model_config` instead of the deprecated `model`, a model id from Retell's list).
 - **Retell's REST API** mocked at the HTTP layer with its documented paths, status codes (201 create, 204 delete, 422) and `{"status": "error", "message": ...}` bodies, including 429 "Account rate limited" retried then reported; and the create, update and delete script end to end.
 - **The AI disclosure**: in the begin message, not repeated in function results, on every handover, and not removable by blanking it.
+- **The trap tests** above (35 of the 112).
 - The scheduling, calendar and booking tests carried over from the Vapi build.
 
 GitHub Actions runs lint and tests on every push, with no secrets.
@@ -143,6 +164,8 @@ receptionist/
   signature.py    X-Retell-Signature check (and signing, for tests and the simulator)
   agent.py        the Retell LLM and agent request bodies (prompt, tools, model)
   retell_api.py   small Retell REST client (create, update, delete, web call, get call)
+  readback.py     the read-back script: full date, time zone, email spelled out
+  outbound.py     inbound-only guard (ALLOW_OUTBOUND_CALLS)
   tools.py        the four functions; each returns a sentence the agent can say
   scheduling.py   opening hours -> free slots; "tomorrow", "friday" -> dates
   calendar/       local SQLite + .ics, and Google Calendar
@@ -153,6 +176,8 @@ scripts/
   simulate_call.py  play a signed call against a running server, no Retell account needed
   web_test_call.py  a real Retell web call with a synthetic caller, no microphone needed
   render_media.py   README images from the live run
+  prove_traps.py    break each guard on purpose in a copy and check a trap test fails
+docs/TRAP-TESTS.md   plain-text trap cases
 data/knowledge_base.md   the (fictional) clinic's FAQ, swap for a real client's
 ```
 

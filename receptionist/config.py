@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .disclosure import handover_notice, resolve_disclosure
+from .outbound import outbound_enabled
 
 # Weekday (0 = Monday) -> list of (open, close) in "HH:MM", business local time.
 DEFAULT_HOURS: Dict[int, List[Tuple[str, str]]] = {
@@ -42,6 +43,7 @@ class Settings:
     smtp_password: Optional[str] = None
     smtp_from: Optional[str] = None
     agent_name: str = "Cimo"
+    allow_outbound_calls: bool = False  # inbound only unless ALLOW_OUTBOUND_CALLS=1; see receptionist/outbound.py
     # AI disclosure (EU AI Act Art. 50). See receptionist/disclosure.py.
     ai_disclosure: str = ""
     ai_disclosure_removed_by_written_request: str = ""
@@ -84,6 +86,7 @@ class Settings:
             smtp_password=env("SMTP_PASSWORD"),
             smtp_from=env("SMTP_FROM") or env("SMTP_USER"),
             agent_name=env("AGENT_NAME", cls.agent_name),
+            allow_outbound_calls=outbound_enabled(),
             ai_disclosure=env("AI_DISCLOSURE", ""),
             ai_disclosure_removed_by_written_request=env("AI_DISCLOSURE_REMOVED_BY_WRITTEN_REQUEST", ""),
         )

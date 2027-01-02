@@ -21,8 +21,10 @@ class LocalCalendar:
             """CREATE TABLE IF NOT EXISTS appointments (
                 id TEXT PRIMARY KEY, start_utc TEXT NOT NULL, end_utc TEXT NOT NULL,
                 name TEXT NOT NULL, phone TEXT NOT NULL, reason TEXT NOT NULL,
-                call_id TEXT, created_utc TEXT NOT NULL)"""
+                call_id TEXT, created_utc TEXT NOT NULL, email TEXT)"""
         )
+        if "email" not in [r[1] for r in self._db.execute("PRAGMA table_info(appointments)")]:
+            self._db.execute("ALTER TABLE appointments ADD COLUMN email TEXT")  # database from an older version
         self._db.commit()
 
     @staticmethod
@@ -41,9 +43,10 @@ class LocalCalendar:
         event_id = uuid.uuid4().hex[:12]
         with self._lock:
             self._db.execute(
-                "INSERT INTO appointments VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO appointments (id, start_utc, end_utc, name, phone, reason, call_id, created_utc, email)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
                 (event_id, self._utc(booking.start), self._utc(booking.end), booking.name, booking.phone,
-                 booking.reason, booking.call_id, self._utc(datetime.now(timezone.utc))),
+                 booking.reason, booking.call_id, self._utc(datetime.now(timezone.utc)), booking.email),
             )
             self._db.commit()
         return event_id
@@ -71,7 +74,8 @@ class LocalCalendar:
                 "DTSTART:" + stamp(a["start_utc"]),
                 "DTEND:" + stamp(a["end_utc"]),
                 "SUMMARY:" + esc(f"{a['name']}: {a['reason']}"),
-                "DESCRIPTION:" + esc(f"Phone: {a['phone']}\nBooked by the voice receptionist"),
+                "DESCRIPTION:" + esc(f"Phone: {a['phone']}\n" + (f"Email: {a['email']}\n" if a["email"] else "")
+                                        + "Booked by the voice receptionist"),
                 "END:VEVENT",
             ]
         lines.append("END:VCALENDAR")
